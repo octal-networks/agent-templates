@@ -1,0 +1,89 @@
+name: Validate Agent Templates
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  validate:
+    name: Validate Agent Template Manifests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: '3.10.8'
+
+      - name: Install MIO Plugin SDK
+        run: dart pub global activate mio_plugin_sdk
+
+      - name: Validate all agent manifests
+        run: |
+          errors=0
+          for manifest in templates/*/agent.json; do
+            echo "Validating $manifest..."
+            if ! mio_test --validate-agent "$manifest"; then
+              errors=$((errors + 1))
+            fi
+          done
+          if [ $errors -gt 0 ]; then
+            echo "::error::$errors agent template manifest(s) failed validation"
+            exit 1
+          fi
+          echo "All agent template manifests valid."
+
+      - name: Check required files exist
+        run: |
+          errors=0
+          for dir in templates/*/; do
+            if [ ! -f "${dir}SOUL.md" ]; then
+              echo "::error::Missing SOUL.md in $dir"
+              errors=$((errors + 1))
+            fi
+            if [ ! -f "${dir}BOOT.md" ]; then
+              echo "::error::Missing BOOT.md in $dir"
+              errors=$((errors + 1))
+            fi
+          done
+          if [ $errors -gt 0 ]; then
+            exit 1
+          fi
+          echo "All templates have SOUL.md and BOOT.md."
+
+  generate-catalog:
+    name: Generate catalog.json
+    needs: validate
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate catalog index
+        run: |
+          echo '{"templates":[' > catalog.json
+          first=true
+          for manifest in templates/*/agent.json; do
+            if [ "$first" = true ]; then
+              first=false
+            else
+              echo ',' >> catalog.json
+            fi
+            cat "$manifest" >> catalog.json
+          done
+          echo ']}' >> catalog.json
+
+      - name: Commit catalog.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add catalog.json
+          if git diff --cached --quiet; then
+            echo "No changes to catalog.json"
+          else
+            git commit -m "chore: regenerate catalog.json"
+            git push
+          fi
